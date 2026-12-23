@@ -5,6 +5,7 @@ This project  takes the pulse from a paddlewheel boat speed sensor and makes an 
  - On power-up the microcontroller waits for a +++ sequence for a few seconds, if it receives it, it enters a **calibration mode** so you can change things like the filter pole and the number of pulses per mile.
  - To **test** the unit: If you wire the output pin to the input pin you should get around 6.3 knots.
  - The number of pulses per mile is calculated from the linear velocity formula =>  **V=2𝝅Rn** Since the radius of my paddle wheel is 0.01m, the formula implies about 29470 pulses. If you have another one, then count it. You can set it more accurately in calibration mode.
+ - The number of pulses per nautical mile can be changed in calibration mode. The default is 29470 pulses per nautical mile.
 
 
 ## Component(Aliexpress):

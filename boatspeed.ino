@@ -51,12 +51,12 @@ float speed_raw = 0;         // unfiltered speed (signed if quadrature enabled)
 float speed_filt = 0;        // low-pass filtered speed (signed)
 float a_filt;                // filter pole radians/sec.  time constant = 1/a seconds
 float adt = 0;
-long dt_update = 0;
-unsigned long last_update_time;
+unsigned long dt_update = 0;
+unsigned long last_update_time = 0;
 
 // pulse timing calcs
 // volatile so they can be updated in an interrupt
-volatile long dtpulse;
+volatile unsigned long dtpulse;
 volatile unsigned long edgetime;
 volatile unsigned char gotdata = 0;
 #if QUADRATURE_ENABLED
@@ -123,6 +123,17 @@ void setup()   {
       a_filt = DEFAULT_A_FILT;                        // filter pole radians/sec.  time constant = 1/a seconds
       dt_print = DEFAULT_DT_PRINT;                    // s between output strings
   }
+  // Never allow damaged EEPROM values to produce invalid division or baud settings.
+  if (baud < 1200 || baud > 115200)
+      baud = DEFAULT_BAUD;
+  if (!isfinite(kmi_per_pulse) || kmi_per_pulse <= 0.0f || kmi_per_pulse > 0.1f)
+      kmi_per_pulse = DEFAULT_KMI_PER_PULSE;
+  if (!isfinite(speed_scale) || speed_scale < 0.1f || speed_scale > 20.0f)
+      speed_scale = DEFAULT_SPEED_SCALE;
+  if (!isfinite(a_filt) || a_filt < 0.1f || a_filt > 10.0f)
+      a_filt = DEFAULT_A_FILT;
+  if (!isfinite(dt_print) || dt_print < 0.1f || dt_print > 10.0f)
+      dt_print = DEFAULT_DT_PRINT;
   dt_char = 20000/(float)baud;                         // ms between output characters; minimum ~10/baud*1000
   Serial.begin(baud);
   Serial.println("\n\r-----------------------------");
@@ -170,6 +181,9 @@ void setup()   {
 #endif
 
   calibration();
+  noTone(10);                     // never leave the self-test PWM active after calibration
+  edgetime = micros();
+  last_update_time = edgetime;
   ii = 0;                       // [FIX-2] индекс вывода NMEA-строки
   attachInterrupt(1, falling_edge, FALLING); // catch falling edge and handle with falling_edge();
 }
@@ -180,7 +194,7 @@ void calibration(void)
   Serial.println("Enter +++ to calibrate");
   print_time = millis();
   ii = 0;
-  while (millis() < print_time + 5000)
+  while ((long)(millis() - print_time) < 5000)
   {
     if (Serial.available() > 0)
     {
@@ -210,6 +224,30 @@ void calibration(void)
         speed_scale = DEFAULT_SPEED_SCALE;            // scale factor for calibration. (multiplies kmi_per_pulse)
         a_filt = DEFAULT_A_FILT;                      // filter pole radians/sec.  time constant = 1/a seconds
         dt_print = DEFAULT_DT_PRINT;                  // s between output strings
+      }
+      ii = 0;
+      Serial.println("\r\n--\r\nPulses per nautical mile:");
+      Serial.println("Use + and - keys to change, Enter to accept");
+      while (ii != 13)
+      {
+        float pulses = 1.0f / kmi_per_pulse;
+        Serial.print("  ");
+        Serial.println(pulses, 0);
+        ii = Serial.read();
+        if (ii == '+')
+        {
+          pulses += 100.0f;
+          if (pulses > 100000.0f) pulses = 100000.0f;
+          kmi_per_pulse = 1.0f / pulses;
+        }
+        if (ii == '-')
+        {
+          pulses -= 100.0f;
+          if (pulses < 1000.0f) pulses = 1000.0f;
+          kmi_per_pulse = 1.0f / pulses;
+        }
+        if (pulses > 100000.0f)
+          kmi_per_pulse = 1.0f / 100000.0f;
       }
       ii = 0;
       Serial.println("\r\n--\r\nSpeed Scale:");
@@ -316,7 +354,7 @@ void falling_edge(void)
 // what to do on a falling edge
 {
   unsigned long t = micros();   // [FIX-3] один вызов micros() вместо двух
-  dtpulse = (long)(t - edgetime);
+  dtpulse = t - edgetime;
   edgetime = t;
 #if QUADRATURE_ENABLED
   {
@@ -339,13 +377,18 @@ void falling_edge(void)
 // as long as the Arduino has power
 void loop()
 {
-  // if it's been too long, fake some 0 kt data
+  // if it's been too long, fake some 0.001 kt data
   // (знак последнего направления сохраняется: кормой скорость
   //  плавно уйдёт к -0.001, а не прыгнет через ноль)
-  if ((float)(micros() - last_update_time)*1e-6 > 2.0*dt_print)
+  if (!gotdata)
   {
-    dtpulse = (long)(kmi_per_pulse/.001*3.60e9*speed_scale);          // should give 0.001 kt
-    gotdata = 1;
+    unsigned long elapsed_us = micros() - last_update_time;
+    unsigned long threshold_us = (unsigned long)(2.0f * dt_print * 1000000.0f);
+    if (elapsed_us >= threshold_us)
+    {
+      dtpulse = (unsigned long)(kmi_per_pulse/0.001f*3.60e9*speed_scale);
+      gotdata = 1;
+    }
   }
 
   // when done timing, do filtering
@@ -353,7 +396,7 @@ void loop()
   // ниже wrap-safe, всплесков больше не будет.
   if (gotdata)
   {
-    long dt;
+    unsigned long dt;
     signed char dir = 1;
     noInterrupts();                       // [FIX-4] атомарно читаем и сбрасываем
     dt = dtpulse;
@@ -365,7 +408,7 @@ void loop()
                                           // при остановке вертушки
     interrupts();
 
-    if (dt <= 0) dt = 1;                  // страховка от деления на нуль
+    if (dt == 0) dt = 1;                  // страховка от деления на нуль
     speed_raw = (float)dir * kmi_per_pulse/(float)dt*3.60e9*speed_scale;   // kt (signed)
     dt_update = (micros() - last_update_time);                             // us
     last_update_time = micros();
